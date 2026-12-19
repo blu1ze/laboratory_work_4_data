@@ -1,6 +1,7 @@
-"""Дано: атомарный create_order уровня вашего ДЗ.
-Одна транзакция, откат при сбое — против СБОЯ он корректен.
-Против КОНКУРЕНЦИИ — нет. Это вы и исследуете. Правите только этот файл.
+"""Step 2: protect the balance with a conditional UPDATE (balance >= price).
+
+The debit and the funds check are ONE SQL statement, so no other
+transaction can slip in between "check" and "write".
 """
 from sqlalchemy import select, update
 from models import User, Product, Order
@@ -19,8 +20,16 @@ def create_order(session, user_id, product_id):
         price = product.price
         if product.stock <= 0:
             raise OutOfStockError("Товара нет в наличии")
-        if user.balance < price:
+
+        # Atomic check-and-debit: PostgreSQL locks the user row, and a waiting
+        # transaction re-evaluates "balance >= price" on the NEW committed value.
+        debited = session.execute(
+            update(User)
+            .where(User.id == user_id, User.balance >= price)
+            .values(balance=User.balance - price)
+        ).rowcount
+        if debited == 0:
             raise InsufficientFundsError("Недостаточно средств")
-        user.balance -= price
-        product.stock -= 1
+
+        product.stock -= 1  # still a read-modify-write: fixed in step 4
         session.add(Order(user_id=user_id, product_id=product_id, amount=price))
